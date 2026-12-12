@@ -27,6 +27,12 @@ import { emitMergeParticles } from '../components/ui/ParticleCanvas';
 
 const STORAGE_KEY = 'merge_bistro_gamestate_v1';
 
+const pickRandomEmptyCell = (board: BoardCell[]): BoardCell | undefined => {
+  const emptyCells = board.filter(c => c.state === 'OPEN' && !c.item);
+  if (emptyCells.length === 0) return undefined;
+  return emptyCells[Math.floor(Math.random() * emptyCells.length)];
+};
+
 interface GameState {
   board: BoardCell[];
   energy: number;
@@ -702,7 +708,7 @@ export const useGameStore = create<GameState>((set, get) => ({
       return;
     }
 
-    const emptyCell = state.board.find(c => c.state === 'OPEN' && !c.item);
+    const emptyCell = pickRandomEmptyCell(state.board);
     if (!emptyCell) {
       sounds.playErrorSound();
       state.showToast('⚠️ 보드 공간이 가득 찼습니다! 아이템을 정리하거나 합성하세요.');
@@ -710,7 +716,7 @@ export const useGameStore = create<GameState>((set, get) => ({
     }
 
     const newBoard = [...state.board];
-    const targetCell = newBoard[emptyCell.index];
+    const targetCell = { ...newBoard[emptyCell.index] };
 
     const lvl = state.level;
     const luck = state.stats.luck || 0;
@@ -761,6 +767,7 @@ export const useGameStore = create<GameState>((set, get) => ({
       level: spawnLevel,
       isGenerator: false
     };
+    newBoard[emptyCell.index] = targetCell;
 
     sounds.playPop();
 
@@ -1274,7 +1281,7 @@ export const useGameStore = create<GameState>((set, get) => ({
     const item = state.inventoryPocket[pocketIdx];
     if (!item) return;
 
-    const emptyCell = state.board.find(c => c.state === 'OPEN' && !c.item);
+    const emptyCell = pickRandomEmptyCell(state.board);
     if (!emptyCell) {
       sounds.playErrorSound();
       state.showToast('보드 공간이 가득 차서 보관함에서 꺼낼 수 없습니다.');
@@ -1371,7 +1378,7 @@ export const useGameStore = create<GameState>((set, get) => ({
       state.showToast('💎 보석이 부족합니다!');
       return false;
     }
-    const emptyCell = state.board.find(c => c.state === 'OPEN' && !c.item);
+    const emptyCell = pickRandomEmptyCell(state.board);
     if (!emptyCell) {
       sounds.playErrorSound();
       state.showToast('⚠️ 보드 공간이 가득 찼습니다! 아이템을 정리하거나 보석함에 넣으세요.');
@@ -1453,7 +1460,7 @@ export const useGameStore = create<GameState>((set, get) => ({
     }
 
     const roll = Math.random();
-    const emptyCell = state.board.find(c => c.state === 'OPEN' && !c.item);
+    const emptyCell = pickRandomEmptyCell(state.board);
     let toastMsg = '';
     let newBoard = state.board;
     let extraEnergy = 0;
