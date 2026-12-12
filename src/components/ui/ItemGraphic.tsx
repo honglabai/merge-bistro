@@ -56,6 +56,7 @@ export const ItemGraphic: React.FC<ItemGraphicProps> = ({
       alt={itemDef?.name || 'Item'}
       width={72}
       height={72}
+      draggable={false}
       loading={priority ? 'eager' : 'lazy'}
       decoding="async"
       onError={handleError}

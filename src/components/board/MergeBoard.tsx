@@ -1,18 +1,28 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Zap, Lock, Sparkles, Flame } from 'lucide-react';
+import { Zap, Lock, Flame } from 'lucide-react';
 import { useGameStore } from '../../store/useGameStore';
 import { ItemGraphic } from '../ui/ItemGraphic';
 import { CobwebGraphic } from './CobwebGraphic';
+
+const DRAG_THRESHOLD_PX = 6;
+
+interface DragSession {
+  sourceIndex: number;
+  pointerId: number;
+  startX: number;
+  startY: number;
+  isTouch: boolean;
+  isDragging: boolean;
+}
 
 export const MergeBoard: React.FC = () => {
   const {
     board,
     selectedTileIndex,
     dragOverIndex,
-    setDragOverIndex,
     handleTileClick,
-    mergeOrMoveTile,
     comboCount,
     isFeverActive,
     feverTimeLeft,
@@ -23,6 +33,17 @@ export const MergeBoard: React.FC = () => {
   const [draggingIdx, setDraggingIdx] = useState<number | null>(null);
 
   const containerRef = useRef<HTMLDivElement>(null);
+  const gridRef = useRef<HTMLDivElement>(null);
+  const ghostRef = useRef<HTMLDivElement>(null);
+  const dragSessionRef = useRef<DragSession | null>(null);
+  const latestDragPosRef = useRef<{ x: number; y: number; isTouch: boolean }>({
+    x: 0,
+    y: 0,
+    isTouch: false
+  });
+  const justDraggedRef = useRef<boolean>(false);
+  const justDraggedTimerRef = useRef<number | null>(null);
+
   const [boardSize, setBoardSize] = useState<{ width: number; height: number; tileSize: number }>({
     width: 350,
     height: 450,
@@ -66,48 +87,154 @@ export const MergeBoard: React.FC = () => {
     };
   }, []);
 
-  const handleDragStart = (e: React.DragEvent, index: number) => {
-    setDraggingIdx(index);
-    e.dataTransfer.setData('text/plain', index.toString());
-    e.dataTransfer.effectAllowed = 'move';
-  };
+  const getTileIndexFromPoint = (clientX: number, clientY: number): number | null => {
+    const gridEl = gridRef.current;
+    if (!gridEl) return null;
 
-  const handleDragOver = (e: React.DragEvent, targetIndex: number) => {
-    e.preventDefault();
-    e.dataTransfer.dropEffect = 'move';
-    if (dragOverIndex !== targetIndex) {
-      setDragOverIndex(targetIndex);
+    const rect = gridEl.getBoundingClientRect();
+    const innerLeft = rect.left + gridEl.clientLeft;
+    const innerTop = rect.top + gridEl.clientTop;
+    const innerWidth = gridEl.clientWidth;
+    const innerHeight = gridEl.clientHeight;
+    if (innerWidth <= 0 || innerHeight <= 0) return null;
+
+    const relX = clientX - innerLeft;
+    const relY = clientY - innerTop;
+    if (relX < 0 || relX >= innerWidth || relY < 0 || relY >= innerHeight) {
+      return null;
     }
+
+    const col = Math.floor((relX / innerWidth) * 7);
+    const row = Math.floor((relY / innerHeight) * 9);
+    if (col < 0 || col >= 7 || row < 0 || row >= 9) return null;
+
+    return row * 7 + col;
   };
 
-  const handleDragLeave = (targetIndex: number) => {
-    if (dragOverIndex === targetIndex) {
-      setDragOverIndex(null);
+  const getGhostTransform = (x: number, y: number, isTouch: boolean) => {
+    const offsetY = isTouch ? -16 : 0;
+    return `translate3d(${x}px, ${y + offsetY}px, 0) translate(-50%, -50%) scale(1.16)`;
+  };
+
+  useEffect(() => {
+    const handlePointerMove = (e: PointerEvent) => {
+      const session = dragSessionRef.current;
+      if (!session || e.pointerId !== session.pointerId) return;
+
+      const dx = e.clientX - session.startX;
+      const dy = e.clientY - session.startY;
+      const dist = Math.hypot(dx, dy);
+
+      if (!session.isDragging) {
+        if (dist < DRAG_THRESHOLD_PX) return;
+        session.isDragging = true;
+        justDraggedRef.current = true;
+        latestDragPosRef.current = { x: e.clientX, y: e.clientY, isTouch: session.isTouch };
+        setDraggingIdx(session.sourceIndex);
+      } else {
+        latestDragPosRef.current = { x: e.clientX, y: e.clientY, isTouch: session.isTouch };
+        if (ghostRef.current) {
+          ghostRef.current.style.transform = getGhostTransform(e.clientX, e.clientY, session.isTouch);
+        }
+      }
+
+      const targetIndex = getTileIndexFromPoint(e.clientX, e.clientY);
+      const store = useGameStore.getState();
+      if (store.dragOverIndex !== targetIndex) {
+        store.setDragOverIndex(targetIndex);
+      }
+    };
+
+    const handlePointerUp = (e: PointerEvent) => {
+      const session = dragSessionRef.current;
+      if (!session || e.pointerId !== session.pointerId) return;
+
+      const wasDragging = session.isDragging;
+      const sourceIndex = session.sourceIndex;
+      dragSessionRef.current = null;
+
+      if (wasDragging) {
+        const targetIndex = getTileIndexFromPoint(e.clientX, e.clientY);
+        const store = useGameStore.getState();
+        setDraggingIdx(null);
+        store.setDragOverIndex(null);
+
+        if (targetIndex !== null && targetIndex !== sourceIndex) {
+          store.mergeOrMoveTile(sourceIndex, targetIndex, {
+            x: e.clientX,
+            y: e.clientY
+          });
+        }
+
+        // Prevent the browser's synthetic click event right after pointerup
+        justDraggedRef.current = true;
+        if (justDraggedTimerRef.current !== null) {
+          window.clearTimeout(justDraggedTimerRef.current);
+        }
+        justDraggedTimerRef.current = window.setTimeout(() => {
+          justDraggedRef.current = false;
+          justDraggedTimerRef.current = null;
+        }, 150);
+      }
+    };
+
+    const handlePointerCancel = (e: PointerEvent) => {
+      const session = dragSessionRef.current;
+      if (!session || e.pointerId !== session.pointerId) return;
+      dragSessionRef.current = null;
+      setDraggingIdx(null);
+      useGameStore.getState().setDragOverIndex(null);
+    };
+
+    window.addEventListener('pointermove', handlePointerMove, { passive: true });
+    window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerCancel);
+
+    return () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerCancel);
+      if (justDraggedTimerRef.current !== null) {
+        window.clearTimeout(justDraggedTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleTilePointerDown = (e: React.PointerEvent, index: number) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+
+    if (justDraggedTimerRef.current !== null) {
+      window.clearTimeout(justDraggedTimerRef.current);
+      justDraggedTimerRef.current = null;
     }
+    justDraggedRef.current = false;
+
+    const cell = useGameStore.getState().board[index];
+    if (!cell || cell.state !== 'OPEN' || !cell.item) return;
+
+    dragSessionRef.current = {
+      sourceIndex: index,
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      isTouch: e.pointerType === 'touch',
+      isDragging: false
+    };
+    latestDragPosRef.current = {
+      x: e.clientX,
+      y: e.clientY,
+      isTouch: e.pointerType === 'touch'
+    };
   };
 
-  const handleDrop = (e: React.DragEvent, targetIndex: number) => {
-    e.preventDefault();
-    setDragOverIndex(null);
-    setDraggingIdx(null);
-
-    const sourceIndexStr = e.dataTransfer.getData('text/plain');
-    if (!sourceIndexStr) return;
-    const sourceIndex = parseInt(sourceIndexStr, 10);
-    if (isNaN(sourceIndex) || sourceIndex === targetIndex) return;
-
-    mergeOrMoveTile(sourceIndex, targetIndex, { x: e.clientX, y: e.clientY });
-  };
-
-  const handleDragEnd = () => {
-    setDraggingIdx(null);
-    setDragOverIndex(null);
-  };
+  const draggingItem = draggingIdx !== null ? board[draggingIdx]?.item ?? null : null;
 
   return (
     <div
       ref={containerRef}
-      className="w-full h-full flex items-center justify-center select-none touch-none px-0 sm:px-1 overflow-hidden"
+      className={`w-full h-full flex items-center justify-center select-none touch-none px-0 sm:px-1 overflow-hidden ${
+        draggingIdx !== null ? 'cursor-grabbing' : ''
+      }`}
     >
       <div className="relative flex-shrink-0">
         
@@ -125,6 +252,7 @@ export const MergeBoard: React.FC = () => {
 
         {/* 7x9 = 63 Exact Mathematical 1:1 Square Checkerboard Grid */}
         <div
+          ref={gridRef}
           className={`box-content rounded-2xl overflow-hidden shadow-2xl mx-auto flex-shrink-0 border-2 transition-[border-color,box-shadow] duration-300 ${
             isFeverActive
               ? 'border-amber-400 ring-4 ring-amber-300 shadow-[0_0_25px_rgba(245,158,11,0.9)] animate-pulse'
@@ -136,7 +264,8 @@ export const MergeBoard: React.FC = () => {
             gridTemplateRows: `repeat(9, ${boardSize.tileSize}px)`,
             width: `${boardSize.width}px`,
             height: `${boardSize.height}px`,
-            gap: 0
+            gap: 0,
+            touchAction: 'none'
           }}
         >
         {board.map(cell => {
@@ -160,14 +289,23 @@ export const MergeBoard: React.FC = () => {
             ? '#97c0e0'
             : '#7fb0d8';
 
-          const isDraggable = cell.state === 'OPEN' && !!cell.item && !isGen;
+          const isDraggable = cell.state === 'OPEN' && !!cell.item;
+          const isBeingDragged = draggingIdx === cell.index;
           const isDragCandidate =
             draggingIdx !== null &&
             draggingIdx !== cell.index &&
-            cell.item &&
-            board[draggingIdx]?.item &&
-            board[draggingIdx].item?.chainId === cell.item.chainId &&
-            board[draggingIdx].item?.level === cell.item.level;
+            !!cell.item &&
+            !!draggingItem &&
+            !draggingItem.isGenerator &&
+            !cell.item.isGenerator &&
+            draggingItem.chainId === cell.item.chainId &&
+            draggingItem.level === cell.item.level;
+
+          const isEmptyOpenTarget =
+            draggingIdx !== null &&
+            draggingIdx !== cell.index &&
+            cell.state === 'OPEN' &&
+            !cell.item;
 
           const isHoveredTarget = dragOverIndex === cell.index;
 
@@ -175,25 +313,34 @@ export const MergeBoard: React.FC = () => {
             <motion.div
               id={`tile-${cell.index}`}
               key={cell.index}
-              onClick={() => handleTileClick(cell.index)}
-              onDragOver={e => handleDragOver(e, cell.index)}
-              onDragLeave={() => handleDragLeave(cell.index)}
-              onDrop={e => handleDrop(e, cell.index)}
-              draggable={isDraggable}
-              onDragStartCapture={e => handleDragStart(e, cell.index)}
-              onDragEndCapture={handleDragEnd}
-              whileHover={{ scale: cell.item ? 1.04 : 1 }}
-              whileTap={{ scale: cell.item ? 0.94 : 1 }}
+              onPointerDown={e => handleTilePointerDown(e, cell.index)}
+              onClick={() => {
+                if (justDraggedRef.current) {
+                  justDraggedRef.current = false;
+                  return;
+                }
+                handleTileClick(cell.index);
+              }}
+              whileHover={draggingIdx === null && cell.item ? { scale: 1.04 } : undefined}
+              whileTap={draggingIdx === null && cell.item ? { scale: 0.94 } : undefined}
               animate={
-                isSelected
+                isSelected && draggingIdx === null
                   ? { scale: [1, 0.95, 1], transition: { repeat: Infinity, duration: 1.4 } }
                   : { scale: 1 }
               }
-              className={`relative flex items-center justify-center cursor-pointer transition-shadow overflow-hidden ${
-                isSelected
+              className={`relative flex items-center justify-center transition-shadow overflow-hidden ${
+                draggingIdx !== null
+                  ? 'cursor-grabbing'
+                  : isDraggable
+                  ? 'cursor-grab active:cursor-grabbing'
+                  : 'cursor-pointer'
+              } ${
+                isSelected && draggingIdx === null
                   ? 'ring-4 ring-amber-300 ring-inset z-20 shadow-2xl'
                   : isHoveredTarget && isDragCandidate
                   ? 'ring-4 ring-emerald-400 ring-inset bg-emerald-200/50 z-20 animate-pulse'
+                  : isHoveredTarget && isEmptyOpenTarget
+                  ? 'ring-[3px] ring-white ring-inset z-20 shadow-[inset_0_0_14px_rgba(255,255,255,0.65)]'
                   : isDragCandidate
                   ? 'ring-2 ring-amber-300 ring-inset ring-dashed animate-pulse'
                   : ''
@@ -205,6 +352,11 @@ export const MergeBoard: React.FC = () => {
                 touchAction: 'none'
               }}
             >
+              {/* Empty Tile Drop Target Guide */}
+              {isHoveredTarget && isEmptyOpenTarget && (
+                <div className="w-[78%] h-[78%] rounded-xl border-2 border-dashed border-white/90 bg-white/25 pointer-events-none transition-opacity" />
+              )}
+
               {/* Tile States */}
               {cell.state === 'LOCKED' && (
                 <div className="flex flex-col items-center justify-center text-white/90 drop-shadow">
@@ -239,7 +391,10 @@ export const MergeBoard: React.FC = () => {
                   <motion.div
                     key={cell.item.id}
                     initial={{ scale: 0.75, opacity: 0 }}
-                    animate={{ scale: 1, opacity: 1 }}
+                    animate={{
+                      scale: isBeingDragged ? 0.88 : 1,
+                      opacity: isBeingDragged ? 0.25 : 1
+                    }}
                     exit={{ scale: 0.75, opacity: 0 }}
                     transition={{ type: 'spring', stiffness: 500, damping: 28 }}
                     className="relative w-full h-full flex items-center justify-center p-0 pointer-events-none"
@@ -247,7 +402,7 @@ export const MergeBoard: React.FC = () => {
                     {/* Glowing Magenta Lightning Badge at Bottom-Right */}
                     {isGen && (
                       <div
-                        title="스포너 (탭하여 재료 생성)"
+                        title="스포너 (탭하여 재료 생성 · 드래그하여 이동)"
                         className="absolute bottom-1 right-1 z-10 w-5 h-5 sm:w-6 sm:h-6 rounded-full bg-gradient-to-tr from-fuchsia-600 via-pink-500 to-rose-400 border-2 border-white shadow-lg flex items-center justify-center animate-pulse drop-shadow-[0_2px_4px_rgba(236,72,153,0.6)]"
                       >
                         <Zap className="w-3.5 h-3.5 text-white fill-white" />
@@ -257,7 +412,11 @@ export const MergeBoard: React.FC = () => {
                     {/* Maximized 3D Graphic Filling ~96% of Tile for superior mobile usability */}
                     <div
                       className={`w-[96%] h-[96%] flex items-center justify-center ${
-                        isSelected ? 'animate-bounceSubtle' : isGen ? 'hover:scale-105' : ''
+                        isSelected && !isBeingDragged
+                          ? 'animate-bounceSubtle'
+                          : isGen && !isBeingDragged
+                          ? 'hover:scale-105'
+                          : ''
                       }`}
                     >
                       <ItemGraphic
@@ -270,10 +429,12 @@ export const MergeBoard: React.FC = () => {
                   </motion.div>
                 </AnimatePresence>
               )}
+
               {/* Lucky Mystery Bubble Overlay */}
               {bubble && (
                 <div
-                  onClick={(e) => {
+                  onPointerDown={e => e.stopPropagation()}
+                  onClick={e => {
                     e.stopPropagation();
                     popLuckyBubble(bubble.id);
                   }}
@@ -302,6 +463,42 @@ export const MergeBoard: React.FC = () => {
         })}
       </div>
       </div>
+
+      {/* Floating Drag Ghost (Works across both Touch & Mouse via Portal) */}
+      {draggingIdx !== null &&
+        draggingItem &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={ghostRef}
+            className="fixed top-0 left-0 z-[9999] pointer-events-none select-none will-change-transform"
+            style={{
+              width: `${boardSize.tileSize}px`,
+              height: `${boardSize.tileSize}px`,
+              transform: getGhostTransform(
+                latestDragPosRef.current.x,
+                latestDragPosRef.current.y,
+                latestDragPosRef.current.isTouch
+              )
+            }}
+          >
+            <div className="relative w-full h-full flex items-center justify-center drop-shadow-[0_10px_16px_rgba(0,0,0,0.42)]">
+              <ItemGraphic
+                chainId={draggingItem.chainId}
+                level={draggingItem.level}
+                isGenerator={draggingItem.isGenerator}
+                priority
+                className="w-[96%] h-[96%]"
+              />
+              {draggingItem.isGenerator && (
+                <div className="absolute bottom-1 right-1 z-10 w-5 h-5 sm:w-6 sm:h-6 rounded-full bg-gradient-to-tr from-fuchsia-600 via-pink-500 to-rose-400 border-2 border-white shadow-lg flex items-center justify-center">
+                  <Zap className="w-3.5 h-3.5 text-white fill-white" />
+                </div>
+              )}
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

@@ -799,7 +799,7 @@ export const useGameStore = create<GameState>((set, get) => ({
     const fromCell = state.board[fromIndex];
     const toCell = state.board[toIndex];
 
-    if (!fromCell || !toCell || !fromCell.item) {
+    if (fromIndex === toIndex || !fromCell || !toCell || !fromCell.item || fromCell.state !== 'OPEN') {
       set({ selectedTileIndex: null, dragOverIndex: null });
       return;
     }
